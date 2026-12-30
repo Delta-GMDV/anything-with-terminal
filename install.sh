@@ -1,6 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
+if (( EUID == 0 )); then echo 'Run as your desktop user, without sudo' >&2; exit 1; fi
+hyprctl version >/dev/null || { echo 'Open a terminal inside Hyprland' >&2; exit 1; }
 bin="$HOME/.local/bin"
 lib="$HOME/.local/lib/awt"
 mkdir -p "$bin" "$lib"
@@ -9,15 +11,18 @@ for suffix in "${suffixes[@]}"; do
     file="$bin/awt$suffix"
     if [[ -e "$file" || -L "$file" ]]; then
         if [[ -n "$suffix" && "$(readlink "$file" || true)" == awt ]]; then continue; fi
-        if [[ -z "$suffix" ]] && { cmp -s awt "$file" || [[ "$(sha256sum "$file" | cut -d' ' -f1)"  =~ ^(31504b3661e6c10d3cb1ca1294c0973cfd107e98f34b7a28d71dfca5b59f0d5e|be0c4f0c133f90e1531b81644387333a495430404ec6c2e6987ddb6b28a6f0f9)$ ]]; }; then continue; fi
+        if [[ -z "$suffix" ]] && { cmp -s awt "$file" || [[ "$(sha256sum "$file" | cut -d' ' -f1)"  =~ ^(11a71e5940501fa6e31606d965292bb6d1be0682a4d6fad8973f65cf953f91c3|31504b3661e6c10d3cb1ca1294c0973cfd107e98f34b7a28d71dfca5b59f0d5e|be0c4f0c133f90e1531b81644387333a495430404ec6c2e6987ddb6b28a6f0f9)$ ]]; }; then continue; fi
         echo "Will not overwrite $file" >&2
         exit 1
     fi
 done
-if [[ ${1:-} != --built ]]; then bash build.sh; fi
+if [[ ${1:-} != --built ]]; then
+    bash deps.sh
+    bash build.sh
+fi
 plugin="$lib/awt-click.so"
-install -m755 awt-click.so "$plugin.next"
-if ! cmp -s "$plugin" "$plugin.next" || ! hyprctl plugin list | grep -q 'Plugin awt-click '; then
+if ! cmp -s "$plugin" awt-click.so || ! hyprctl plugin list | grep -q 'Plugin awt-click '; then
+    install -m755 awt-click.so "$plugin.next"
     if [[ -f "$plugin" ]]; then cp "$plugin" "$plugin.previous"; fi
     if hyprctl plugin list | grep -q 'Plugin awt-click '; then
         hyprctl plugin unload "$plugin"
@@ -37,3 +42,15 @@ for suffix in "${suffixes[@]:1}"; do
     if [[ ! -L "$bin/awt$suffix" ]]; then ln -s awt "$bin/awt$suffix"; fi
 done
 echo "Installed Anything With Terminal 1 in $bin"
+
+if [[ ":$PATH:" != *":$bin:"* ]]; then
+    case "${SHELL##*/}" in
+        fish) fish -c 'fish_add_path ~/.local/bin' ;;
+        bash|zsh)
+            rc="$HOME/.${SHELL##*/}rc"
+            line='export PATH="$HOME/.local/bin:$PATH"'
+            grep -Fqx "$line" "$rc" 2>/dev/null || printf '\n%s\n' "$line" >> "$rc" ;;
+        *) echo "Add $bin to PATH" ;;
+    esac
+    echo "Open a new terminal to use awt"
+fi
