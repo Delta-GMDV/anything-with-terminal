@@ -1,5 +1,7 @@
 # Anything With Terminal v1.0
 
+**W.I.P (work in progress)**
+
 Give a click a name and run it from any terminal. For example, you can mute Discord while you work on another desktop without moving your mouse.
 
 ## Install
