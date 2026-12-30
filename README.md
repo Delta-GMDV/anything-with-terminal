@@ -1,13 +1,13 @@
-# Anything With Terminal · v1
+# Anything With Terminal v1.0
 
 Give a click a name and run it from any terminal. For example, you can mute Discord while you work on another desktop without moving your mouse.
 
 ## Install
 
-Open a terminal in Hyprland. While this repo is private, you need Git and the [GitHub CLI](https://cli.github.com/) signed in to an account with access.
+With Git installed, run this in a Hyprland terminal.
 
 ```sh
-gh repo clone Delta-GMDV/anything-with-terminal && ./anything-with-terminal/install.sh
+git clone https://github.com/Delta-GMDV/anything-with-terminal.git && ./anything-with-terminal/install.sh
 ```
 
 The installer checks for missing packages, builds the plugin and loads it into Hyprland. Only the package manager needs sudo. If needed, the installer adds `~/.local/bin` to your Fish, Bash or Zsh path. Save your work first because a plugin crash can end the session.
