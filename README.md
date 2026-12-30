@@ -55,6 +55,10 @@ After a new login load the plugin again with `hyprctl plugin load "$HOME/.local/
 
 ## Usage
 
+Use a key to start or stop recording to include keyboard input, shortcuts, wheel scrolling and mouse clicks. For example, run `awt+ w w command`, press W, perform the actions, then press W again. Run `awt command` to replay them. Use `awt+ w w t command` to preserve timing. In `awt+ q 3 command`, Q starts recording and the third click ends it. Numeric-only recordings still capture clicks only.
+
+**Do not enter passwords or other sensitive information during recording.** Key codes are stored locally without encryption. Use the same keyboard layout when playing back. Choose a control key you won't need to type, such as F8. Keyboard shortcuts target applications. Desktop shortcuts and input method composition may behave differently during playback.
+
 | Command | Result |
 | --- | --- |
 | `awt+ discord mute` | Record one click |

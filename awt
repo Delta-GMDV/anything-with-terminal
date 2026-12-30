@@ -19,7 +19,9 @@ HELP = """What does awt+ w w t command mean?
 
 You can leave out t to replay the clicks as fast as possible
 The wait before the first click and after the last click never counts
-W controls recording only — AWT saves mouse clicks
+Use a start or stop key to record keys, shortcuts, scrolling and clicks
+With numbers only, AWT records clicks
+Avoid typing passwords while recording
 
 What does awt+ 2 3 command mean?
   awt+     Record a new command
@@ -139,14 +141,121 @@ def parse_record(cmd,args):
             raise ValueError('Use a count, letter, F1-F24, Space, Escape, Tab or Return.')
     return start,stop,timed,args
 
+# Linux input codes mapped to standard XKB modifier masks
+MODIFIERS={29:4,97:4,42:1,54:1,56:8,100:128,125:64,126:64}
+
+class Timeline:
+    def __init__(self,timed):
+        self.items=[]
+        self.timed=timed
+        self.last=None
+        self.pressed={}
+        self.mouse=None
+        self.windows={}
+
+    def mask(self):
+        mask=0
+        for code in self.pressed:
+            mask|=MODIFIERS.get(code,0)
+        return mask
+
+    def add(self,stamp,item):
+        if item['kind']!='key':
+            item['mask']=self.mask()
+        if self.timed:
+            elapsed=0 if self.last is None else (stamp-self.last)%2**32
+            item['delay']=elapsed if elapsed<2**31 else 0
+            self.last=stamp
+        self.items.append(item)
+
+    def key(self,stamp,code,down,addr):
+        if down:
+            if code in self.pressed:
+                return
+            if addr not in self.windows:
+                self.windows={w['address']:app(w) for w in clients()}
+            if not self.windows.get(addr):
+                raise ValueError('Keyboard target closed during recording.')
+            entry=dict(app=self.windows[addr],address=addr,code=code)
+            self.pressed[code]=entry
+        else:
+            entry=self.pressed.pop(code,None)
+            if not entry:
+                return
+        self.add(stamp,dict(entry,kind='key',down=down,mods=self.mask()))
+
+    def event(self,kind,v):
+        stamp=int(v[0])
+        if kind=='K':
+            self.key(stamp,int(v[1]),int(v[2]),v[3])
+        elif kind=='S':
+            point=capture_point(int(v[5]),int(v[6]),272)
+            self.add(stamp,dict(point,kind='axis',axis=v[1:5]))
+        elif kind=='D':
+            self.mouse=capture_point(int(v[2]),int(v[3]),int(v[1]))
+            self.add(stamp,dict(self.mouse,kind='down'))
+        elif kind=='U' and self.mouse:
+            self.add(stamp,dict(self.mouse,kind='up'))
+            self.mouse=None
+        else:
+            raise RuntimeError('Incomplete recording.')
+
+    def finish(self):
+        for code in reversed(list(self.pressed)):
+            self.key(self.last or 0,code,0,None)
+        if not self.items:
+            raise ValueError('No actions recorded.')
+        return dict(timeline=self.items,timed=self.timed,
+                    app=', '.join(dict.fromkeys(i['app'] for i in self.items)))
+
+def play_timeline(a):
+    windows=clients()
+    deadline=None
+    held={}
+    try:
+        for event in a['timeline']:
+            addr=resolve(event,windows)
+            kind=event['kind']
+            if kind=='key':
+                args=['0','0','272','key',str(event['code']),str(event['down']),str(event['mods'])]
+                slot=(addr,event['code'])
+                release=args[:5]+['0','0'] if event['down'] else None
+            else:
+                x,y=event['offsets']
+                args=[str(x),str(y),event['key'][6:],kind]
+                slot=(addr,event['key'])
+                if kind=='axis':
+                    args.extend(event['axis'])
+                args.append(str(event['mask']))
+                release=args[:3]+['up'] if kind=='down' else None
+            if a['timed']:
+                if deadline is None:
+                    deadline=time.monotonic()
+                deadline+=event['delay']/1000
+                wait_until(deadline)
+            if release:
+                held[slot]=release
+            result=ctl('awtclick',addr,*args)
+            if result!='ok':
+                raise RuntimeError(result or 'Playback failed.')
+            if not release and kind!='axis':
+                held.pop(slot,None)
+    finally:
+        for (addr,_),args in reversed(list(held.items())):
+            ctl('awtclick',addr,*args)
+
 def record(start,stop,timed):
     token='awt_'+uuid.uuid4().hex
     start_key='' if start.isdigit() else key_name(start)
     stop_key='' if stop.isdigit() else key_name(stop)
     skip=0 if start_key else int(start)
     count=0 if stop_key else int(stop)
+    mixed=bool(start_key or stop_key)
+    timeline=Timeline(timed)
+    if mixed:
+        print('Recording includes keyboard input and scrolling. Avoid sensitive text.',flush=True)
     setup=f"""local function call(action)
-        return hl.plugin.awt.record('{token}',action,{skip},{count})
+        return hl.plugin.awt.record('{token}',action,{skip},{count},{str(mixed).lower()})
     end
     local status=call('init')
     if status~='ok' then return status end
@@ -158,7 +267,7 @@ def record(start,stop,timed):
         table.insert(s.binds,b)
     end
     local function begin()
-        if not s.started then s.started=true; call('start') end
+        if not s.started then s.started=true; call('start') else call('control') end
     end
     local function finish()
         if s.started then s.finished=true; call('stop') end
@@ -192,6 +301,10 @@ def record(start,stop,timed):
                 raise RuntimeError('Unexpected recorder response: '+response)
             for event in events:
                 kind,*values=event.split()
+                if mixed:
+                    timeline.event(kind,values)
+                    end=time.monotonic()+300
+                    continue
                 if kind=='D':
                     stamp,b,x,y=map(int,values)
                     pending=capture_point(x,y,b)
@@ -209,6 +322,8 @@ def record(start,stop,timed):
                 else:
                     raise RuntimeError('Incomplete click sequence.')
             if state=='done':
+                if mixed:
+                    return timeline.finish()
                 if not steps:
                     raise ValueError('No clicks recorded.')
                 if len(steps)==1 and not timed:
@@ -229,10 +344,17 @@ def wait_until(deadline):
     if remaining>0:
         time.sleep(remaining)
 
+def mixed_available():
+    return re.search(r'Plugin awt-click [^\n]*\n[^\n]*\n\s*Version: 1\.3\b',ctl('plugin','list'))
+
 def play(a):
+    if 'timeline' in a:
+        if not mixed_available():
+            raise RuntimeError('Mixed playback requires awt-click 1.3.')
+        return play_timeline(a)
     if 'steps' not in a:
         return play_one(a)
-    if a['timed'] and not re.search(r'Plugin awt-click .*?Version: 1\.2\b',ctl('plugin','list'),re.S):
+    if a['timed'] and not re.search(r'Plugin awt-click .*?Version: 1\.[23]\b',ctl('plugin','list'),re.S):
         raise RuntimeError('Timed playback requires awt-click 1.2.')
     deadline=None
     for i,step in enumerate(a['steps'],1):
@@ -259,8 +381,8 @@ def dispatch(expr):
     if lua(f'local d=hl.dsp.{expr}; if not d then return 0 end; hl.dispatch(d); return 1')!='1':
         raise RuntimeError('Dispatcher unavailable.')
 
-def play_one(a,prepare=False):
-    choices=[w for w in clients() if app(w)==a['app']]
+def resolve(a,windows):
+    choices=[w for w in windows if app(w)==a['app']]
     if not choices:
         raise ValueError('Open '+a['app']+' first.')
     w=next((w for w in choices if w['address']==a.get('address')),None)
@@ -269,6 +391,10 @@ def play_one(a,prepare=False):
     addr=(w or choices[0])['address']
     if not re.fullmatch('0x[0-9a-fA-F]+',addr):
         raise ValueError('Invalid window address.')
+    return addr
+
+def play_one(a,prepare=False):
+    addr=resolve(a,clients())
     if 'offsets' in a:
         x,y=a['offsets']
         if not re.fullmatch('mouse:27[234]',a['key']):
@@ -293,7 +419,9 @@ def main(cmd,args):
         print('\n'.join(sorted(set(map(app,clients()))))); return
     root=Path(os.environ.get('XDG_DATA_HOME') or Path.home()/'.local/share')/'awt'
     root.mkdir(parents=True,exist_ok=True,mode=0o700)
+    os.umask(0o077)
     db=sqlite3.connect(root/'commands.db')
+    (root/'commands.db').chmod(0o600)
     db.execute('CREATE TABLE IF NOT EXISTS commands(name TEXT PRIMARY KEY, data TEXT)')
     if cmd=='awt' and not args:
         for (name,) in db.execute('SELECT name FROM commands ORDER BY name'):
@@ -317,6 +445,8 @@ def main(cmd,args):
     if adding:
         if row:
             raise ValueError(f'Already exists. Remove with: awt- {name}')
+        if not shortcut and not mixed_available():
+            raise RuntimeError('Load awt-click 1.3 before recording.')
         a=shortcut or record(start,stop,timed)
         with db:
             db.execute('INSERT INTO commands VALUES (?,?)',(name,json.dumps(a)))
