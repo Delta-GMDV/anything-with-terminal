@@ -21,6 +21,8 @@ You can leave out t to replay the clicks as fast as possible
 The wait before the first click and after the last click never counts
 Use a start or stop key to record keys, shortcuts, scrolling and clicks
 With numbers only, AWT records clicks
+Use key_1 for the 1 key, mouse4 for a side button or code:30 for Linux key A
+With a start or stop key, counts include key presses, clicks and scroll events
 Avoid typing passwords while recording
 
 What does awt+ 2 3 command mean?
@@ -36,8 +38,8 @@ Other ways to record
   awt+ command          Record the next click
   awt+ 3 command        Record the next 3 clicks
   awt+ 2 3 command      Skip 2 clicks, then record 3
-  awt+ q 3 command      Press Q, then click 3 times
-  awt+ 1 e command      Skip 1 click, then record until you press E
+  awt+ q 3 command      Press Q, then record 3 actions
+  awt+ 1 e command      Skip 1 action, then record until you press E
   awt+ q e t command    Start with Q, stop with E and keep the timing
 
 Manage your commands
@@ -109,11 +111,39 @@ def capture_point(x,y,button):
             return target(w,w['at'][0]+int((x-left)/sx),w['at'][1]+int((y-top)/sy),button)
     raise ValueError('No application under the recorded click.')
 
-def is_key(s):
-    return bool(re.fullmatch(r'[A-Za-z]|[Ff](?:[1-9]|1[0-9]|2[0-4])|Space|Escape|Tab|Return',s))
+def controls():
+    import ctypes
+    lib=ctypes.CDLL('libevdev.so.2')
+    lookup=lib.libevdev_event_code_from_name
+    lookup.argtypes=[ctypes.c_uint,ctypes.c_char_p]
+    lookup.restype=ctypes.c_int
+    return lookup
 
 def key_name(s):
-    return s.lower() if len(s)==1 or s=='Space' else s.upper() if s[0].lower()=='f' else s
+    name=s.upper()
+    if name.startswith('CODE:') and name[5:].isascii() and name[5:].isdigit():
+        code=int(name[5:])
+        return code if 1<=code<=767 else 0
+    if name.startswith('MOUSE:') and name[6:].isdigit():
+        code=int(name[6:])
+        return code if 272<=code<=279 else 0
+    if name.startswith('MOUSE') and name[5:] in tuple('12345678'):
+        return 271+int(name[5:])
+    if name.isdigit():return 0
+    aliases={'CTRL':'LEFTCTRL','CONTROL':'LEFTCTRL','ALT':'LEFTALT','SHIFT':'LEFTSHIFT',
+             'SUPER':'LEFTMETA','WIN':'LEFTMETA','ESCAPE':'ESC','RETURN':'ENTER',
+             'DEL':'DELETE','PGUP':'PAGEUP','PGDN':'PAGEDOWN','SPACEBAR':'SPACE',
+             'LMB':'BTN_LEFT','RMB':'BTN_RIGHT','MMB':'BTN_MIDDLE','+':'EQUAL',
+             '-':'MINUS','=':'EQUAL',',':'COMMA','.':'DOT','/':'SLASH',';':'SEMICOLON',
+             '[':'LEFTBRACE',']':'RIGHTBRACE','XF86AUDIOMUTE':'MUTE',
+             'XF86AUDIORAISEVOLUME':'VOLUMEUP','XF86AUDIOLOWERVOLUME':'VOLUMEDOWN'}
+    name=aliases.get(name,name)
+    if not name.startswith(('KEY_','BTN_')):name='KEY_'+name
+    return max(0,lookup(1,name.encode()))
+
+lookup=controls()
+def is_key(s):
+    return bool(key_name(s))
 
 def parse_record(cmd,args):
     start=cmd[4:] or '0'
@@ -138,7 +168,7 @@ def parse_record(cmd,args):
             if not minimum<=int(value)<=2147483647:
                 raise ValueError('Invalid skip or click count.')
         elif not is_key(value):
-            raise ValueError('Use a count, letter, F1-F24, Space, Escape, Tab or Return.')
+            raise ValueError('Use a key name, mouse1 through mouse8, code:N or a count.')
     return start,stop,timed,args
 
 # Linux input codes mapped to standard XKB modifier masks
@@ -150,7 +180,7 @@ class Timeline:
         self.timed=timed
         self.last=None
         self.pressed={}
-        self.mouse=None
+        self.mouse={}
         self.windows={}
 
     def mask(self):
@@ -192,15 +222,16 @@ class Timeline:
             point=capture_point(int(v[5]),int(v[6]),272)
             self.add(stamp,dict(point,kind='axis',axis=v[1:5]))
         elif kind=='D':
-            self.mouse=capture_point(int(v[2]),int(v[3]),int(v[1]))
-            self.add(stamp,dict(self.mouse,kind='down'))
+            self.mouse[v[1]]=capture_point(int(v[2]),int(v[3]),int(v[1]))
+            self.add(stamp,dict(self.mouse[v[1]],kind='down'))
         elif kind=='U' and self.mouse:
-            self.add(stamp,dict(self.mouse,kind='up'))
-            self.mouse=None
+            self.add(stamp,dict(self.mouse.pop(v[1]),kind='up'))
         else:
             raise RuntimeError('Incomplete recording.')
 
     def finish(self):
+        for point in self.mouse.values():
+            self.add(self.last or 0,dict(point,kind='up'))
         for code in reversed(list(self.pressed)):
             self.key(self.last or 0,code,0,None)
         if not self.items:
@@ -254,29 +285,9 @@ def record(start,stop,timed):
     timeline=Timeline(timed)
     if mixed:
         print('Recording includes keyboard input and scrolling. Avoid sensitive text.',flush=True)
-    setup=f"""local function call(action)
-        return hl.plugin.awt.record('{token}',action,{skip},{count},{str(mixed).lower()})
-    end
-    local status=call('init')
+    setup=f"""local status=hl.plugin.awt.record('{token}','init',{skip},{count},{str(mixed).lower()},{start_key or 0},{stop_key or 0})
     if status~='ok' then return status end
-    local s={{binds={{}},started=false,finished=false}}
-    {token}=s
-    local function bind(k,fn)
-        local b=hl.bind(k,fn,{{description='AWT recording control'}})
-        if not b then error('Cannot bind '..k) end
-        table.insert(s.binds,b)
-    end
-    local function begin()
-        if not s.started then s.started=true; call('start') else call('control') end
-    end
-    local function finish()
-        if s.started then s.finished=true; call('stop') end
-    end
-    local start,stop='{start_key}','{stop_key}'
-    if start=='' then begin()
-    elseif start==stop then bind(start,function() if s.started then finish() else begin() end end)
-    else bind(start,begin) end
-    if stop~='' and stop~=start then bind(stop,finish) end
+    if {start_key or 0}==0 then return hl.plugin.awt.record('{token}','start') end
     return 'ok'"""
     steps=[]
     last_up=None
@@ -285,8 +296,8 @@ def record(start,stop,timed):
         status=lua(setup)
         if status!='ok':
             raise RuntimeError('Recording unavailable: '+status)
-        print((f'Press {start} to start.' if start_key else f'Skipping {skip} click(s).'),
-              (f'Press {stop} to stop.' if stop_key else f'Recording {count} click(s).'),
+        print((f'Press {start} to start.' if start_key else f'Skipping {skip} action(s).'),
+              (f'Press {stop} to stop.' if stop_key else f'Recording {count} action(s).'),
               'Ctrl+C cancels.',flush=True)
         end=time.monotonic()+300
         while time.monotonic()<end:
@@ -331,13 +342,7 @@ def record(start,stop,timed):
                 return dict(steps=steps,timed=timed,app=', '.join(dict.fromkeys(a['app'] for a in steps)))
         raise RuntimeError('Recording timed out after five minutes of inactivity.')
     finally:
-        lua(f"""local s={token}
-            if s then
-                for _,b in ipairs(s.binds) do b:unbind() end
-                {token}=nil
-                hl.plugin.awt.record('{token}','close')
-            end
-            return 1""")
+        lua(f"return hl.plugin.awt.record('{token}','close')")
 
 def wait_until(deadline):
     remaining=deadline-time.monotonic()
@@ -410,7 +415,7 @@ def play_one(a,prepare=False):
     addr=resolve(a,clients())
     if 'offsets' in a:
         x,y=a['offsets']
-        if not re.fullmatch('mouse:27[234]',a['key']):
+        if not re.fullmatch('mouse:27[2-9]',a['key']):
             raise ValueError('Invalid button.')
         button=a['key'][6:]
         def click(*phase):
@@ -421,7 +426,7 @@ def play_one(a,prepare=False):
             return click
         return click()
     key,mods=a['key'],a['mods']
-    if not re.fullmatch(r'mouse:27[234]|[a-zA-Z0-9_]+',key) or not re.fullmatch('[A-Z ]*',mods):
+    if not re.fullmatch(r'mouse:27[2-9]|[a-zA-Z0-9_]+',key) or not re.fullmatch('[A-Z ]*',mods):
         raise ValueError('Invalid shortcut.')
     dispatch(f'send_shortcut({{mods="{mods}",key="{key}",window="address:{addr}"}})')
 

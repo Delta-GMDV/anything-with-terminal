@@ -18,14 +18,14 @@ The installer checks for missing packages, builds the plugin and loads it into H
 
 Run `awt+ discord mute`, then click the microphone in Discord. That first click counts, so the microphone has already changed state. Run `awt discord mute` to toggle it again.
 
-To record a sequence, run `awt+ w w t command`. Press W, perform the actions, then press W again. Run `awt command` to play them back. Leave out `t` to skip the pauses. You can use F8 instead of W if you need to type the letter W.
+To record a sequence, run `awt+ w w t command`. Press W, perform the actions, then press W again. Run `awt command` to play them back. Leave out `t` to skip the pauses. Use Linux key names such as F8, leftctrl, key_1 or mouse4. For a raw Linux input code use code:30. When either control is a key, each key press, mouse press and scroll event counts once. Releases do not count.
 
 | Command | What it does |
 | --- | --- |
 | `awt+ 3 command` | Record the next three clicks |
 | `awt+ 2 3 command` | Skip two clicks and record the next three |
 | `awt+ q e command` | Start on Q and stop on E |
-| `awt+ q 3 command` | Start on Q and stop after the third click |
+| `awt+ q 3 command` | Start on Q and stop after three actions |
 | `awt` | List saved names |
 | `awt- command` | Delete a recording |
 | `awt --help` | Show more examples |

@@ -7,6 +7,7 @@
 #include <hyprland/src/managers/SessionLockManager.hpp>
 #include <hyprland/src/managers/SeatManager.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
+#include <set>
 #include <sstream>
 #include <chrono>
 #include <hyprland/src/event/EventBus.hpp>
@@ -18,47 +19,63 @@ std::string session,events;
 Clock::time_point deadline;
 bool accepting=false,started=false;
 int skip=0,remaining=0;
-uint32_t buttonDown=0;
+std::set<uint32_t> held,controls;
+int beginCode=0,endCode=0;
 bool mixed=false;
-bool ready() {
-    return accepting && skip==0 && Clock::now()<deadline &&
-           !g_pSessionLockManager->isSessionLocked() && events.size()<32000;
+bool available() {
+    return Clock::now()<deadline && !g_pSessionLockManager->isSessionLocked() && events.size()<32000;
 }
-void onKey(IKeyboard::SKeyEvent e, Event::SCallbackInfo&) {
-    if (!ready()) return;
+bool control(uint32_t code,bool down,Event::SCallbackInfo& info) {
+    if (!down && controls.erase(code)) {info.cancelled=true;return true;}
+    if (!down || !available()) return false;
+    if (!started && int(code)==beginCode) started=accepting=true;
+    else if (accepting && int(code)==endCode) accepting=false;
+    else return false;
+    controls.insert(code);
+    info.cancelled=true;
+    return true;
+}
+bool take() {
+    if (!accepting || !available()) return false;
+    if (skip>0) {--skip;return false;}
+    if (remaining>0 && --remaining==0) accepting=false;
+    return true;
+}
+void onKey(IKeyboard::SKeyEvent e, Event::SCallbackInfo& info) {
+    const bool down=bool(e.state);
+    if (control(e.keycode,down,info) || !available()) return;
     auto w=Desktop::focusState()->window();
-    if (!w || !w->wlSurface() || g_pSeatManager->m_state.keyboardFocus.lock()!=w->wlSurface()->resource()) return;
-    events+=std::format("K {} {} {} 0x{:x};",e.timeMs,e.keycode,int(e.state),reinterpret_cast<uintptr_t>(w.get()));
+    if (down) {
+        if (!w || !w->wlSurface() || g_pSeatManager->m_state.keyboardFocus.lock()!=w->wlSurface()->resource()) return;
+        if (held.contains(e.keycode) || !take()) return;
+        held.insert(e.keycode);
+    } else if (!held.erase(e.keycode)) return;
+    events+=std::format("K {} {} {} 0x{:x};",e.timeMs,e.keycode,int(down),reinterpret_cast<uintptr_t>(w.get()));
 }
 void onAxis(IPointer::SAxisEvent e, Event::SCallbackInfo&) {
-    if (!ready()) return;
+    if ((!e.delta && !e.deltaDiscrete) || !take()) return;
     auto p=g_pInputManager->getMouseCoordsInternal();
     events+=std::format("S {} {} {} {} {} {} {};",e.timeMs,int(e.axis),e.delta,e.deltaDiscrete,int(e.source),int(std::floor(p.x)),int(std::floor(p.y)));
 }
-void capture(IPointer::SButtonEvent e, Event::SCallbackInfo&) {
-    if (Clock::now()>=deadline || e.button<272 || e.button>274 ||
-        g_pSessionLockManager->isSessionLocked()) return;
-    if (e.state==WL_POINTER_BUTTON_STATE_PRESSED) {
-        if (!accepting || buttonDown) return;
-        if (skip>0) { --skip; return; }
+void capture(IPointer::SButtonEvent e, Event::SCallbackInfo& info) {
+    bool down=e.state==WL_POINTER_BUTTON_STATE_PRESSED;
+    if (e.button<272 || e.button>279 || control(e.button,down,info) || !available()) return;
+    if (down) {
+        if ((!mixed && !held.empty()) || held.contains(e.button) || !take()) return;
         auto p=g_pInputManager->getMouseCoordsInternal();
-        buttonDown=e.button;
+        held.insert(e.button);
         events+=std::format("D {} {} {} {};",e.timeMs,e.button,int(std::floor(p.x)),int(std::floor(p.y)));
-        if (remaining>0 && --remaining==0) accepting=false;
-    } else if (buttonDown==e.button) {
-        events+=std::format("U {};",e.timeMs);
-        buttonDown=0;
-    }
-    if (events.size()>32000) { events="overflow;"; accepting=false; buttonDown=0; }
+    } else if (held.erase(e.button)) events+=std::format("U {} {};",e.timeMs,e.button);
 }
 int record(lua_State* L) {
     std::string id=luaL_checkstring(L,1),action=luaL_checkstring(L,2);
     auto now=Clock::now();
     if (action=="init") {
         if (!session.empty() && now<deadline) {lua_pushstring(L,"busy");return 1;}
-        session=id; events.clear(); started=false; accepting=false; buttonDown=0;
+        session=id; events.clear(); started=false; accepting=false; held.clear(); controls.clear();
         skip=luaL_checkinteger(L,3); remaining=luaL_checkinteger(L,4);
         mixed=lua_toboolean(L,5);
+        beginCode=luaL_optinteger(L,6,0); endCode=luaL_optinteger(L,7,0);
         if (mixed) {
             keyListener=Event::bus()->m_events.input.keyboard.key.listen(onKey);
             axisListener=Event::bus()->m_events.input.mouse.axis.listen(onAxis);
@@ -79,11 +96,11 @@ int record(lua_State* L) {
         if (action=="stop") accepting=false;
     }
     if (action=="close") {
-        keyListener.reset(); axisListener.reset(); mouseListener.reset(); session.clear(); events.clear(); started=false; accepting=false; buttonDown=0;
+        keyListener.reset(); axisListener.reset(); mouseListener.reset(); session.clear(); events.clear(); started=false; accepting=false; held.clear(); controls.clear();
     }
     if (action=="read") {
-        if (events.size()>=32000) {events="overflow;";accepting=false;buttonDown=0;}
-        auto result=events+(!started||accepting||buttonDown?"wait":"done");
+        if (events.size()>=32000) {events="overflow;";accepting=false;held.clear(); controls.clear();}
+        auto result=events+(!started||accepting||(!endCode && !held.empty())?"wait":"done");
         events.clear();
         lua_pushlstring(L,result.data(),result.size());return 1;
     }
@@ -99,7 +116,7 @@ SResponse click(const SRequest &request) {
     uintptr_t address;
     int x,y,button;
     if (!(input >> name >> std::hex >> address >> std::dec >> x >> y >> button) ||
-        button < 272 || button > 274 || !address)
+        button < 272 || button > 279 || !address)
         return "Invalid click";
     std::string phase="click";
     if (input >> phase && phase!="down" && phase!="up" && phase!="axis" && phase!="key") return "Invalid phase";

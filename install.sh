@@ -11,7 +11,7 @@ for suffix in "${suffixes[@]}"; do
     file="$bin/awt$suffix"
     if [[ -e "$file" || -L "$file" ]]; then
         if [[ -n "$suffix" && "$(readlink "$file" || true)" == awt ]]; then continue; fi
-        if [[ -z "$suffix" ]] && { cmp -s awt "$file" || [[ "$(sha256sum "$file" | cut -d' ' -f1)"  =~ ^(11a71e5940501fa6e31606d965292bb6d1be0682a4d6fad8973f65cf953f91c3|31504b3661e6c10d3cb1ca1294c0973cfd107e98f34b7a28d71dfca5b59f0d5e|be0c4f0c133f90e1531b81644387333a495430404ec6c2e6987ddb6b28a6f0f9)$ ]]; }; then continue; fi
+        if [[ -z "$suffix" ]] && { cmp -s awt "$file" || [[ "$(sha256sum "$file" | cut -d' ' -f1)"  =~ ^(15ea084e5bb98be36be900b97f6ed543e51d8b5a3de70bb811bbd20ead4c35ac|11a71e5940501fa6e31606d965292bb6d1be0682a4d6fad8973f65cf953f91c3|31504b3661e6c10d3cb1ca1294c0973cfd107e98f34b7a28d71dfca5b59f0d5e|be0c4f0c133f90e1531b81644387333a495430404ec6c2e6987ddb6b28a6f0f9)$ ]]; }; then continue; fi
         echo "Will not overwrite $file" >&2
         exit 1
     fi
