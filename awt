@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""Anything With Terminal — one-shot mouse bindings for Hyprland."""
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+import uuid
+
+HELP = """What does awt+ w w t command mean?
+  awt+     Record a new command
+  w        Start when you press W
+  w        Stop when you press W again
+  t        Keep your click lengths and the pauses between clicks
+  command  The name you chose for this recording
+
+You can leave out t to replay the clicks as fast as possible
+The wait before the first click and after the last click never counts
+W controls recording only — AWT saves mouse clicks
+
+What does awt+ 2 3 command mean?
+  awt+     Record a new command
+  2        Skip the first 2 clicks
+  3        Record the next 3 clicks, then stop automatically
+  command  Save the recording as "command"
+
+Run awt command to replay clicks 3, 4 and 5
+With just one number, awt+ 3 command records the first 3 clicks
+
+Other ways to record
+  awt+ command          Record the next click
+  awt+ 3 command        Record the next 3 clicks
+  awt+ 2 3 command      Skip 2 clicks, then record 3
+  awt+ q 3 command      Press Q, then click 3 times
+  awt+ 1 e command      Skip 1 click, then record until you press E
+  awt+ q e t command    Start with Q, stop with E and keep the timing
+
+Manage your commands
+  awt                   List saved names
+  awt command           Run command
+  awt- command          Delete command
+  awt --help            Show this guide"""
+
+def ctl(*args):
+    p = subprocess.run(['hyprctl', *args], capture_output=True, text=True, timeout=4)
+    if p.returncode:
+        raise RuntimeError((p.stderr or p.stdout).strip() or 'Hyprland is unavailable.')
+    return p.stdout.strip()
+
+def lua(code):
+    return ctl('repl', code).strip('"')
+
+def clients():
+    return [w for w in json.loads(ctl('-j','clients')) if w['mapped'] and not w['hidden']]
+
+def app(w):
+    return w.get('initialClass') or w['class']
+
+def target(w, x, y, button):
+    if not w or not app(w):
+        raise ValueError('Click inside an application window.')
+    offsets = []
+    for pos, start, size in zip((x,y), w['at'], w['size']):
+        d = pos - start
+        if not 0 <= d < size:
+            raise ValueError('Click outside the focused window. Try again.')
+        offsets.append(d if d < size/2 else d-size)
+    return dict(app=app(w), address=w['address'], offsets=offsets, key='mouse:'+str(button), mods='')
+
+def monitor_size(m):
+    dims=[m['width'],m['height']]
+    if m['transform']%2:
+        dims.reverse()
+    return [round(d/m['scale']) for d in dims]
+
+def inside(m,x,y):
+    width,height=monitor_size(m)
+    return 0<=x-m['x']<width and 0<=y-m['y']<height
+
+def scene(m):
+    if 'infinite-space' not in ctl('plugin','list'):
+        return None
+    return json.loads(ctl('infinitecanvas', 'ws:'+str(m['activeWorkspace']['id']), 'anchor-rects'))
+
+def geometry(m,r,w):
+    if r is None:
+        return (*w['at'],1,1)
+    return (m['x']+r['x'],m['y']+r['y'],r['w']/w['size'][0],r['h']/w['size'][1])
+
+def capture_point(x,y,button):
+    m=next((m for m in json.loads(ctl('-j','monitors')) if inside(m,x,y)),None)
+    if not m:
+        raise ValueError('Click outside active monitors.')
+    s=scene(m)
+    if s is None:
+        return target(json.loads(ctl('-j','activewindow')),x,y,button)
+    windows={w['address']:w for w in clients()}
+    for r in sorted(s['windows'],key=lambda r:r['order']):
+        if not r['visible'] or not r['pointable'] or r['address'] not in windows:
+            continue
+        w=windows[r['address']]
+        left,top,sx,sy=geometry(m,r,w)
+        if left<=x<left+r['w'] and top<=y<top+r['h']:
+            return target(w,w['at'][0]+int((x-left)/sx),w['at'][1]+int((y-top)/sy),button)
+    raise ValueError('No application under the recorded click.')
+
+def is_key(s):
+    return bool(re.fullmatch(r'[A-Za-z]|[Ff](?:[1-9]|1[0-9]|2[0-4])|Space|Escape|Tab|Return',s))
+
+def key_name(s):
+    return s.lower() if len(s)==1 or s=='Space' else s.upper() if s[0].lower()=='f' else s
+
+def parse_record(cmd,args):
+    start=cmd[4:] or '0'
+    stop='1'
+    def control(value):
+        return value.isdigit() or is_key(value)
+    if cmd=='awt+' and len(args)>=3 and control(args[0]) and control(args[1]):
+        start,args=args[0],args[1:]
+    if args[:1]==['--skip'] and len(args)>1:
+        start,args=args[1],args[2:]
+    if args[:1]==['--']:
+        args=args[1:]
+        timed=False
+    else:
+        if len(args)>1 and control(args[0]):
+            stop,args=args[0],args[1:]
+        timed=len(args)>1 and '--key' not in args and (args[0].lower()=='t' or args[-1].lower()=='t')
+        if timed:
+            args=args[1:] if args[0].lower()=='t' else args[:-1]
+    for value,minimum in [(start,0),(stop,1)]:
+        if value.isascii() and value.isdigit():
+            if not minimum<=int(value)<=2147483647:
+                raise ValueError('Invalid skip or click count.')
+        elif not is_key(value):
+            raise ValueError('Use a count, letter, F1-F24, Space, Escape, Tab or Return.')
+    return start,stop,timed,args
+
+def record(start,stop,timed):
+    token='awt_'+uuid.uuid4().hex
+    start_key='' if start.isdigit() else key_name(start)
+    stop_key='' if stop.isdigit() else key_name(stop)
+    skip=0 if start_key else int(start)
+    count=0 if stop_key else int(stop)
+    setup=f"""local function call(action)
+        return hl.plugin.awt.record('{token}',action,{skip},{count})
+    end
+    local status=call('init')
+    if status~='ok' then return status end
+    local s={{binds={{}},started=false,finished=false}}
+    {token}=s
+    local function bind(k,fn)
+        local b=hl.bind(k,fn,{{description='AWT recording control'}})
+        if not b then error('Cannot bind '..k) end
+        table.insert(s.binds,b)
+    end
+    local function begin()
+        if not s.started then s.started=true; call('start') end
+    end
+    local function finish()
+        if s.started then s.finished=true; call('stop') end
+    end
+    local start,stop='{start_key}','{stop_key}'
+    if start=='' then begin()
+    elseif start==stop then bind(start,function() if s.started then finish() else begin() end end)
+    else bind(start,begin) end
+    if stop~='' and stop~=start then bind(stop,finish) end
+    return 'ok'"""
+    steps=[]
+    last_up=None
+    pending=None
+    try:
+        status=lua(setup)
+        if status!='ok':
+            raise RuntimeError('Recording unavailable: '+status)
+        print((f'Press {start} to start.' if start_key else f'Skipping {skip} click(s).'),
+              (f'Press {stop} to stop.' if stop_key else f'Recording {count} click(s).'),
+              'Ctrl+C cancels.',flush=True)
+        end=time.monotonic()+300
+        while time.monotonic()<end:
+            time.sleep(.018)
+            response=lua(f"return hl.plugin.awt.record('{token}','read')")
+            if response in ('wait','expired'):
+                if response=='expired':
+                    raise RuntimeError('Recording expired.')
+                continue
+            *events,state=response.split(';')
+            if state not in ('wait','done'):
+                raise RuntimeError('Unexpected recorder response: '+response)
+            for event in events:
+                kind,*values=event.split()
+                if kind=='D':
+                    stamp,b,x,y=map(int,values)
+                    pending=capture_point(x,y,b)
+                    down=stamp
+                    if timed:
+                        pending['gap_ms']=0 if last_up is None else (down-last_up)%2**32
+                elif kind=='U' and pending:
+                    last_up=int(values[0])
+                    if timed:
+                        pending['hold_ms']=(last_up-down)%2**32
+                    steps.append(pending)
+                    print(f"{len(steps)}. {pending['app']}",flush=True)
+                    pending=None
+                    end=time.monotonic()+300
+                else:
+                    raise RuntimeError('Incomplete click sequence.')
+            if state=='done':
+                if not steps:
+                    raise ValueError('No clicks recorded.')
+                if len(steps)==1 and not timed:
+                    return steps[0]
+                return dict(steps=steps,timed=timed,app=', '.join(dict.fromkeys(a['app'] for a in steps)))
+        raise RuntimeError('Recording timed out after five minutes of inactivity.')
+    finally:
+        lua(f"""local s={token}
+            if s then
+                for _,b in ipairs(s.binds) do b:unbind() end
+                {token}=nil
+                hl.plugin.awt.record('{token}','close')
+            end
+            return 1""")
+
+def wait_until(deadline):
+    remaining=deadline-time.monotonic()
+    if remaining>0:
+        time.sleep(remaining)
+
+def play(a):
+    if 'steps' not in a:
+        return play_one(a)
+    if a['timed'] and not re.search(r'Plugin awt-click .*?Version: 1\.2\b',ctl('plugin','list'),re.S):
+        raise RuntimeError('Timed playback requires awt-click 1.2.')
+    deadline=None
+    for i,step in enumerate(a['steps'],1):
+        try:
+            if not a['timed']:
+                play_one(step)
+                continue
+            if deadline is not None:
+                deadline+=step['gap_ms']/1000
+            click=play_one(step,prepare=True)
+            if deadline is None:
+                deadline=time.monotonic()
+            wait_until(deadline)
+            try:
+                click('down')
+                deadline+=step['hold_ms']/1000
+                wait_until(deadline)
+            finally:
+                click('up')
+        except (ValueError,RuntimeError) as err:
+            raise RuntimeError(f'Click {i}: {err}') from err
+
+def dispatch(expr):
+    if lua(f'local d=hl.dsp.{expr}; if not d then return 0 end; hl.dispatch(d); return 1')!='1':
+        raise RuntimeError('Dispatcher unavailable.')
+
+def play_one(a,prepare=False):
+    choices=[w for w in clients() if app(w)==a['app']]
+    if not choices:
+        raise ValueError('Open '+a['app']+' first.')
+    w=next((w for w in choices if w['address']==a.get('address')),None)
+    if not w and len(choices)>1:
+        raise ValueError('Multiple matching windows. Close extras or record again.')
+    addr=(w or choices[0])['address']
+    if not re.fullmatch('0x[0-9a-fA-F]+',addr):
+        raise ValueError('Invalid window address.')
+    if 'offsets' in a:
+        x,y=a['offsets']
+        if not re.fullmatch('mouse:27[234]',a['key']):
+            raise ValueError('Invalid button.')
+        button=a['key'][6:]
+        def click(*phase):
+            result=ctl('awtclick',addr,str(int(x)),str(int(y)),button,*phase)
+            if result!='ok':
+                raise RuntimeError(result or 'Click failed.')
+        if prepare:
+            return click
+        return click()
+    key,mods=a['key'],a['mods']
+    if not re.fullmatch(r'mouse:27[234]|[a-zA-Z0-9_]+',key) or not re.fullmatch('[A-Z ]*',mods):
+        raise ValueError('Invalid shortcut.')
+    dispatch(f'send_shortcut({{mods="{mods}",key="{key}",window="address:{addr}"}})')
+
+def main(cmd,args):
+    if args in (['--help'],['-h']):
+        print(HELP); return
+    if cmd=='awt' and args==['--apps']:
+        print('\n'.join(sorted(set(map(app,clients()))))); return
+    root=Path(os.environ.get('XDG_DATA_HOME') or Path.home()/'.local/share')/'awt'
+    root.mkdir(parents=True,exist_ok=True,mode=0o700)
+    db=sqlite3.connect(root/'commands.db')
+    db.execute('CREATE TABLE IF NOT EXISTS commands(name TEXT PRIMARY KEY, data TEXT)')
+    if cmd=='awt' and not args:
+        for (name,) in db.execute('SELECT name FROM commands ORDER BY name'):
+            print(name)
+        return
+    adding=cmd.startswith('awt+')
+    shortcut=None
+    if adding:
+        start,stop,timed,args=parse_record(cmd,args)
+        if '--key' in args:
+            i=args.index('--key')
+            cls,mods,key=args[i+1:]
+            args=args[:i]
+            if not re.fullmatch('[A-Z ]+',mods) or not re.fullmatch('[a-zA-Z0-9_]+',key):
+                raise ValueError('Use uppercase modifiers and a single key name.')
+            shortcut=dict(app=cls,mods=mods,key=key)
+    name=' '.join(' '.join(args).split())
+    if not name or name.startswith('-') or not name.isprintable():
+        raise ValueError(HELP)
+    row=db.execute('SELECT data FROM commands WHERE name=?',(name,)).fetchone()
+    if adding:
+        if row:
+            raise ValueError(f'Already exists. Remove with: awt- {name}')
+        a=shortcut or record(start,stop,timed)
+        with db:
+            db.execute('INSERT INTO commands VALUES (?,?)',(name,json.dumps(a)))
+        print(f"Saved: awt {name} → {a['app']}" + (" · timed" if a.get("timed") else ""))
+    elif not row:
+        raise ValueError('Unknown command. Run awt to list commands.')
+    elif cmd=='awt-':
+        with db:
+            db.execute('DELETE FROM commands WHERE name=?',(name,))
+        print('Removed: '+name)
+    else:
+        play(json.loads(row[0]))
+        if sys.stdout.isatty():
+            sys.stdout.write("\r")
+
+if __name__=='__main__':
+    try:
+        main(Path(sys.argv[0]).name,sys.argv[1:])
+    except KeyboardInterrupt:
+        sys.exit('Cancelled.')
+    except (ValueError,RuntimeError,OSError,sqlite3.Error,subprocess.TimeoutExpired) as e:
+        sys.exit(f'AWT: {e}')
