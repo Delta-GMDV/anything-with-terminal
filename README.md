@@ -34,7 +34,7 @@ Press Ctrl+C to cancel. Numbers alone record clicks. A start or stop key also en
 
 | Environment | Support |
 | --- | --- |
-| Hyprland 0.57.2 with Lua on CachyOS | Tested with and without Infinite Space |
+| Hyprland 0.57.2 with Lua on CachyOS | Tested with and without [Infinite Space](https://github.com/Delta-GMDV/infinite-space) |
 | Arch Linux, EndeavourOS, Fedora, Debian and Ubuntu | Dependency setup included, untested on these distributions |
 | GNOME, KDE Plasma, Xfce, Cinnamon, Sway, Niri and X11 window managers | Unsupported |
 
