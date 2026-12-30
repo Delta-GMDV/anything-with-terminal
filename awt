@@ -239,13 +239,45 @@ class Timeline:
         return dict(timeline=self.items,timed=self.timed,
                     app=', '.join(dict.fromkeys(i['app'] for i in self.items)))
 
+PICKER='hyprland-share-picker'
+
+def window_id(w):
+    return w.get('stableId'),w.get('pid'),w['address']
+
+def prior_pickers(events):
+    if events and events[0]['app']=='discord' and any(e['app']==PICKER for e in events):
+        return {window_id(w) for w in clients() if app(w)==PICKER}
+    return set()
+
+def playback_address(event,timeout=4,exclude=()):
+    # A previous action can create a new window with a different address.
+    limit=time.monotonic()+timeout
+    while True:
+        windows=clients()
+        if event['app']==PICKER:
+            windows=[w for w in windows if window_id(w) not in exclude]
+            if sum(app(w)==PICKER for w in windows)>1:
+                raise ValueError('Multiple share pickers opened. Cancel the extra dialogs and retry.')
+        if any(app(w)==event['app'] for w in windows) or time.monotonic()>=limit:
+            return resolve(event,windows)
+        time.sleep(.04)
+
 def play_timeline(a):
-    windows=clients()
+    exclude=prior_pickers(a['timeline'])
+    previous=None
+    addr=None
     deadline=None
     held={}
     try:
         for event in a['timeline']:
-            addr=resolve(event,windows)
+            if a['timed'] and deadline is not None:
+                deadline+=event['delay']/1000
+                wait_until(deadline)
+            target_id=(event['app'],event.get('address'))
+            if previous!=target_id:
+                addr=playback_address(event,4 if previous is not None else 0,exclude)
+                previous=target_id
+                deadline=time.monotonic()
             kind=event['kind']
             if kind=='key':
                 args=['0','0','272','key',str(event['code']),str(event['down']),str(event['mods'])]
@@ -259,11 +291,6 @@ def play_timeline(a):
                     args.extend(event['axis'])
                 args.append(str(event['mask']))
                 release=args[:3]+['up'] if kind=='down' else None
-            if a['timed']:
-                if deadline is None:
-                    deadline=time.monotonic()
-                deadline+=event['delay']/1000
-                wait_until(deadline)
             if release:
                 held[slot]=release
             result=ctl('awtclick',addr,*args)
@@ -375,17 +402,16 @@ def play(a):
     if a['timed'] and plugin_version() not in ('1','1.2','1.3'):
         raise RuntimeError('Load the AWT plugin before timed playback.')
     deadline=None
+    exclude=prior_pickers(a['steps'])
     for i,step in enumerate(a['steps'],1):
         try:
-            if not a['timed']:
-                play_one(step)
-                continue
-            if deadline is not None:
+            if a['timed'] and deadline is not None:
                 deadline+=step['gap_ms']/1000
-            click=play_one(step,prepare=True)
-            if deadline is None:
-                deadline=time.monotonic()
-            wait_until(deadline)
+                wait_until(deadline)
+            click=play_one(step,prepare=a['timed'],timeout=4 if i>1 else 0,exclude=exclude)
+            if not a['timed']:
+                continue
+            deadline=time.monotonic()
             try:
                 click('down')
                 deadline+=step['hold_ms']/1000
@@ -411,8 +437,8 @@ def resolve(a,windows):
         raise ValueError('Invalid window address.')
     return addr
 
-def play_one(a,prepare=False):
-    addr=resolve(a,clients())
+def play_one(a,prepare=False,timeout=0,exclude=()):
+    addr=playback_address(a,timeout,exclude)
     if 'offsets' in a:
         x,y=a['offsets']
         if not re.fullmatch('mouse:27[2-9]',a['key']):
