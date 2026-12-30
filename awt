@@ -344,18 +344,22 @@ def wait_until(deadline):
     if remaining>0:
         time.sleep(remaining)
 
+def plugin_version():
+    match=re.search(r'Plugin awt-click [^\n]*\n[^\n]*\n\s*Version: (\S+)',ctl('plugin','list'))
+    return match.group(1) if match else None
+
 def mixed_available():
-    return re.search(r'Plugin awt-click [^\n]*\n[^\n]*\n\s*Version: 1\.3\b',ctl('plugin','list'))
+    return plugin_version() in ('1','1.3')
 
 def play(a):
     if 'timeline' in a:
         if not mixed_available():
-            raise RuntimeError('Mixed playback requires awt-click 1.3.')
+            raise RuntimeError('Load the AWT plugin before mixed playback.')
         return play_timeline(a)
     if 'steps' not in a:
         return play_one(a)
-    if a['timed'] and not re.search(r'Plugin awt-click .*?Version: 1\.[23]\b',ctl('plugin','list'),re.S):
-        raise RuntimeError('Timed playback requires awt-click 1.2.')
+    if a['timed'] and plugin_version() not in ('1','1.2','1.3'):
+        raise RuntimeError('Load the AWT plugin before timed playback.')
     deadline=None
     for i,step in enumerate(a['steps'],1):
         try:
@@ -446,7 +450,7 @@ def main(cmd,args):
         if row:
             raise ValueError(f'Already exists. Remove with: awt- {name}')
         if not shortcut and not mixed_available():
-            raise RuntimeError('Load awt-click 1.3 before recording.')
+            raise RuntimeError('Load the AWT plugin before recording.')
         a=shortcut or record(start,stop,timed)
         with db:
             db.execute('INSERT INTO commands VALUES (?,?)',(name,json.dumps(a)))

@@ -1,4 +1,4 @@
-# Anything With Terminal (AWT)
+# Anything With Terminal (AWT) v1
 
 ## Desktop support
 

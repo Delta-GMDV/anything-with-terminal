@@ -185,6 +185,6 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle){
     if (!HyprlandAPI::addLuaFunction(handle,"awt","record",record)) throw std::runtime_error("AWT recording unavailable");
     command=HyprlandAPI::registerHyprCtlCommand(handle,{"awtclick",COMMAND_MATCH_PREFIX,click});
     if(!command) throw std::runtime_error("AWT command unavailable");
-    return {"awt-click","Window-local clicks","AWT","1.3"};
+    return {"awt-click","Window-local clicks","AWT","1"};
 }
 APICALL EXPORT void PLUGIN_EXIT(){keyListener.reset(); axisListener.reset(); mouseListener.reset();command.reset();}

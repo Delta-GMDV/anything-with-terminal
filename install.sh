@@ -9,7 +9,7 @@ for suffix in "${suffixes[@]}"; do
     file="$bin/awt$suffix"
     if [[ -e "$file" || -L "$file" ]]; then
         if [[ -n "$suffix" && "$(readlink "$file" || true)" == awt ]]; then continue; fi
-        if [[ -z "$suffix" ]] && { cmp -s awt "$file" || [[ "$(sha256sum "$file" | cut -d' ' -f1)" == 31504b3661e6c10d3cb1ca1294c0973cfd107e98f34b7a28d71dfca5b59f0d5e ]]; }; then continue; fi
+        if [[ -z "$suffix" ]] && { cmp -s awt "$file" || [[ "$(sha256sum "$file" | cut -d' ' -f1)"  =~ ^(31504b3661e6c10d3cb1ca1294c0973cfd107e98f34b7a28d71dfca5b59f0d5e|be0c4f0c133f90e1531b81644387333a495430404ec6c2e6987ddb6b28a6f0f9)$ ]]; }; then continue; fi
         echo "Will not overwrite $file" >&2
         exit 1
     fi
@@ -31,9 +31,9 @@ if ! cmp -s "$plugin" "$plugin.next" || ! hyprctl plugin list | grep -q 'Plugin 
         exit 1
     fi
 fi
-hyprctl plugin list | grep -A2 'Plugin awt-click ' | grep -q 'Version: 1.3'
+hyprctl plugin list | grep -A2 'Plugin awt-click ' | grep -Eq 'Version: 1[[:space:]]*$'
 install -m755 awt "$bin/awt"
 for suffix in "${suffixes[@]:1}"; do
     if [[ ! -L "$bin/awt$suffix" ]]; then ln -s awt "$bin/awt$suffix"; fi
 done
-echo "Installed Anything With Terminal 1.3 in $bin"
+echo "Installed Anything With Terminal 1 in $bin"
