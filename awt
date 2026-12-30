@@ -262,6 +262,9 @@ def playback_address(event,timeout=4,exclude=()):
             return resolve(event,windows)
         time.sleep(.04)
 
+def picker_closed(addr):
+    return not any(w['address']==addr and app(w)==PICKER for w in clients())
+
 def play_timeline(a):
     exclude=prior_pickers(a['timeline'])
     previous=None
@@ -293,7 +296,14 @@ def play_timeline(a):
                 release=args[:3]+['up'] if kind=='down' else None
             if release:
                 held[slot]=release
+            # Share submits on press. Never release onto the window behind it.
+            if kind=='up' and event['app']==PICKER and picker_closed(addr):
+                held.pop(slot,None)
+                continue
             result=ctl('awtclick',addr,*args)
+            if result=='Window unavailable' and kind=='up' and event['app']==PICKER:
+                held.pop(slot,None)
+                continue
             if result!='ok':
                 raise RuntimeError(result or 'Playback failed.')
             if not release and kind!='axis':
@@ -445,6 +455,8 @@ def play_one(a,prepare=False,timeout=0,exclude=()):
             raise ValueError('Invalid button.')
         button=a['key'][6:]
         def click(*phase):
+            if phase==('up',) and a['app']==PICKER and picker_closed(addr):
+                return
             result=ctl('awtclick',addr,str(int(x)),str(int(y)),button,*phase)
             if result!='ok':
                 raise RuntimeError(result or 'Click failed.')

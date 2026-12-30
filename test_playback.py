@@ -32,3 +32,14 @@ for mixed in (False,True):
             assert abs(calls[3][1]-calls[2][1]-.08)<.001
             assert abs(calls[4][1]-calls[3][1]-.50)<.001
 print('PASS: delayed dialogs, changed addresses, timing and return to parent')
+
+# A picker can submit and close before the recorded button release.
+calls=[]
+def submit(_,addr,*args):
+    calls.append((addr,args[3]))
+    return 'ok'
+with patch.dict(play.__globals__,clients=lambda:opened[-1:] if not calls else desktop,
+                ctl=submit,plugin_version=lambda:'1'):
+    play(dict(timed=False,timeline=[dict(dialog,address='0x3',kind=k,mask=0) for k in ('down','up')]))
+assert calls==[('0x3','down')]
+print('PASS: closed picker receives no release')
