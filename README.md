@@ -32,7 +32,7 @@ To record a sequence, run `awt+ w w t command`. Press W, perform the actions, th
 
 | Environment | Support |
 | --- | --- |
-| Hyprland 0.57.2 on CachyOS with and without [Infinite Space](https://github.com/Delta-GMDV/infinite-space) | Tested, work perfectly |
+| Hyprland on CachyOS with and without [Infinite Space](https://github.com/Delta-GMDV/infinite-space) | Tested, works perfectly |
 | Arch Linux, EndeavourOS, Fedora, Debian and Ubuntu | Dependency setup included, untested on these distributions |
 | GNOME, KDE Plasma, Xfce, Cinnamon, Sway, Niri and X11 window managers | Unsupported/Not tested yet |
 
