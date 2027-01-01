@@ -16,7 +16,7 @@ The installer checks for missing packages, builds the plugin and loads it into H
 
 Run `awt+ discord mute`, then click the microphone in Discord. That first click counts, so the microphone has already changed state. Run `awt discord mute` to toggle it again.
 
-To record a sequence, run `awt+ w w t command`. Press W, perform the actions, then press W again. Run `awt command` to play them back. Leave out `t` to skip the pauses. Use Linux key names such as F8, leftctrl, key_1 or mouse4. For a raw Linux input code use code:30. When either control is a key, each key press, mouse press and scroll event counts once. Releases do not count.
+To record a sequence, run `awt+ w w t command`. Press W, perform the actions, then press W again. Run `awt command` to play them back. Leave out `t` to skip the pauses. Use Linux key names such as F8, leftctrl, key_1 or mouse4. When either control is a key, each key press, mouse press and scroll event counts once. Releases do not count.
 
 | Command | What it does |
 | --- | --- |
@@ -28,16 +28,12 @@ To record a sequence, run `awt+ w w t command`. Press W, perform the actions, th
 | `awt- command` | Delete a recording |
 | `awt --help` | Show more examples |
 
-Press Ctrl+C to cancel. Numbers alone record clicks. A start or stop key also enables keyboard input, shortcuts and scrolling. **Avoid typing passwords while recording.** AWT stores key codes unencrypted in `~/.local/share/awt/commands.db` unless you set `XDG_DATA_HOME`.
-
 ## Compatibility
 
 | Environment | Support |
 | --- | --- |
 | Hyprland 0.57.2 with Lua on CachyOS | Tested with and without [Infinite Space](https://github.com/Delta-GMDV/infinite-space) |
 | Arch Linux, EndeavourOS, Fedora, Debian and Ubuntu | Dependency setup included, untested on these distributions |
-| GNOME, KDE Plasma, Xfce, Cinnamon, Sway, Niri and X11 window managers | Unsupported |
+| GNOME, KDE Plasma, Xfce, Cinnamon, Sway, Niri and X11 window managers | Unsupported/Not tested yet |
 
-You need Hyprland headers that match the running compositor. Some distributions don’t ship them. After a Hyprland upgrade, log back in and run `./install.sh` from the project folder to rebuild. On a normal login, AWT loads the plugin the first time you record or replay a command.
-
-Keep the target app open. AWT measures clicks from the nearest window edges. If a button moves when the app changes its layout, record the command again. Use the same keyboard layout for recording and playback.
+###Tested on CachyOS, hyprland 0.57.2. If you have any issues with other distros or environments - let me know!
